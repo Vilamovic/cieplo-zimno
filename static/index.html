@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ciepło–Zimno</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#f2f4f7;         /* chłodny papier */
+    --ink:#16202c;
+    --muted:#6b7686;
+    --card:#ffffff;
+    --line:#dde3ea;
+    --hot:#e8442e;        /* blisko */
+    --warm:#f59b23;
+    --cold:#3d7fd9;       /* daleko */
+    --ice:#9db8d6;
+  }
+  *{box-sizing:border-box;margin:0}
+  body{
+    background:var(--bg);color:var(--ink);
+    font-family:Inter,system-ui,sans-serif;
+    min-height:100vh;display:flex;justify-content:center;padding:24px 16px 64px;
+  }
+  main{width:100%;max-width:560px}
+  h1{
+    font-family:Unbounded,sans-serif;font-size:1.7rem;letter-spacing:-.01em;
+    display:flex;align-items:center;gap:.5rem;
+  }
+  h1 .cold{color:var(--cold)} h1 .hot{color:var(--hot)}
+  .sub{color:var(--muted);font-size:.85rem;margin:.35rem 0 1.4rem}
+
+  .bar-row{display:flex;gap:.6rem;margin-bottom:1rem}
+  input[type=text]{
+    flex:1;font:inherit;font-size:1.05rem;padding:.7rem .9rem;
+    border:2px solid var(--line);border-radius:.6rem;background:var(--card);
+    outline:none;transition:border-color .15s;
+  }
+  input[type=text]:focus{border-color:var(--ink)}
+  button{
+    font:inherit;font-weight:600;padding:.7rem 1.1rem;border:none;border-radius:.6rem;
+    background:var(--ink);color:#fff;cursor:pointer;
+  }
+  button.ghost{background:transparent;color:var(--muted);padding:.5rem .6rem;font-weight:500}
+  button.ghost:hover{color:var(--ink)}
+  .toolbar{display:flex;gap:.4rem;justify-content:flex-end;margin-bottom:1.2rem}
+
+  .msg{min-height:1.4rem;font-size:.9rem;margin-bottom:.8rem;color:var(--muted)}
+  .msg.err{color:var(--hot)}
+  .msg.win{color:var(--hot);font-weight:600;font-size:1.05rem}
+
+  .guess{
+    position:relative;overflow:hidden;background:var(--card);
+    border:1px solid var(--line);border-radius:.55rem;
+    padding:.55rem .8rem;margin-bottom:.45rem;
+    display:flex;justify-content:space-between;align-items:center;
+    font-weight:500;
+  }
+  .guess .fill{
+    position:absolute;inset:0;right:auto;opacity:.18;border-radius:inherit;
+  }
+  .guess .word,.guess .rank{position:relative;z-index:1}
+  .guess .rank{font-variant-numeric:tabular-nums;font-weight:600}
+  .guess.latest{border-color:var(--ink)}
+  .guess.win-row{border-color:var(--hot);background:#fff4f0}
+
+  footer{margin-top:2.5rem;font-size:.78rem;color:var(--muted);line-height:1.5}
+</style>
+</head>
+<body>
+<main>
+  <h1><span class="cold">Zimno</span>·<span class="hot">Ciepło</span></h1>
+  <p class="sub">Odgadnij tajne słowo. Każde zgadnięcie dostaje rangę — im niższa, tym cieplej. Ranga 1 = wygrana. Bez limitu gier.</p>
+
+  <div class="bar-row">
+    <input id="guessInput" type="text" placeholder="wpisz słowo…" autocomplete="off" autofocus>
+    <button id="guessBtn">Zgaduj</button>
+  </div>
+  <div class="toolbar">
+    <button class="ghost" id="hintBtn">Podpowiedź</button>
+    <button class="ghost" id="giveupBtn">Poddaję się</button>
+    <button class="ghost" id="newBtn">Nowa gra</button>
+  </div>
+
+  <div class="msg" id="msg"></div>
+  <div id="guesses"></div>
+
+  <footer>
+    Ranking na bazie podobieństwa semantycznego (fastText, polski korpus).
+    Wpisuj formy podstawowe: „pies”, nie „psami”.
+  </footer>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let gameId = null, vocabSize = 1, guesses = new Map(); // word -> {rank, sim}
+
+async function api(path, body){
+  const r = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body||{})});
+  if(!r.ok){ const e = await r.json().catch(()=>({detail:'Błąd serwera'})); throw new Error(e.detail); }
+  return r.json();
+}
+
+function colorFor(rank){
+  // logarytmiczna skala zimno->ciepło
+  const t = Math.min(1, Math.log10(Math.max(rank,1)) / Math.log10(vocabSize)); // 0=blisko, 1=daleko
+  if(t < .25) return 'var(--hot)';
+  if(t < .5)  return 'var(--warm)';
+  if(t < .75) return 'var(--cold)';
+  return 'var(--ice)';
+}
+
+function render(latestWord){
+  const sorted = [...guesses.entries()].sort((a,b)=>a[1].rank-b[1].rank);
+  $('guesses').innerHTML = sorted.map(([w,g])=>{
+    const closeness = 1 - Math.min(1, Math.log10(Math.max(g.rank,1))/Math.log10(vocabSize));
+    const width = Math.max(3, closeness*100);
+    const cls = 'guess' + (w===latestWord?' latest':'') + (g.rank===1?' win-row':'');
+    return `<div class="${cls}">
+      <div class="fill" style="width:${width}%;background:${colorFor(g.rank)}"></div>
+      <span class="word">${w}</span><span class="rank" style="color:${colorFor(g.rank)}">${g.rank}</span>
+    </div>`;
+  }).join('');
+}
+
+function setMsg(text, cls=''){ const m=$('msg'); m.textContent=text; m.className='msg '+cls; }
+
+async function startGame(){
+  const d = await api('/api/new');
+  gameId = d.game_id; vocabSize = d.vocab_size;
+  guesses.clear(); render(); setMsg('Nowa gra. Powodzenia!');
+  $('guessInput').value=''; $('guessInput').focus();
+}
+
+async function doGuess(){
+  const word = $('guessInput').value.trim().toLowerCase();
+  if(!word || !gameId) return;
+  $('guessInput').value='';
+  try{
+    const d = await api('/api/guess', {game_id: gameId, word});
+    if(!d.ok){ setMsg(d.error, 'err'); return; }
+    guesses.set(d.word, {rank:d.rank, sim:d.similarity});
+    render(d.word);
+    if(d.won) setMsg(`🎉 Brawo! Hasło: „${d.word}” — ${d.guesses} prób. Kliknij „Nowa gra”.`, 'win');
+    else setMsg(`Prób: ${d.guesses}`);
+  }catch(e){ setMsg(e.message, 'err'); }
+}
+
+$('guessBtn').onclick = doGuess;
+$('guessInput').addEventListener('keydown', e=>{ if(e.key==='Enter') doGuess(); });
+$('newBtn').onclick = startGame;
+
+$('giveupBtn').onclick = async ()=>{
+  if(!gameId) return;
+  const d = await api('/api/giveup', {game_id: gameId});
+  setMsg(`Hasło brzmiało: „${d.secret}”. Kliknij „Nowa gra”.`, 'win');
+};
+
+$('hintBtn').onclick = async ()=>{
+  if(!gameId) return;
+  const d = await api('/api/hint', {game_id: gameId});
+  guesses.set(d.word, {rank:d.rank, sim:d.similarity});
+  render(d.word);
+  setMsg(`Podpowiedź: „${d.word}” (ranga ${d.rank})`);
+};
+
+startGame().catch(e=>setMsg('Nie mogę połączyć się z serwerem: '+e.message,'err'));
+</script>
+</body>
+</html>
